@@ -69,3 +69,4 @@ The FFI bridge expects the Rust dynamic library to be available as:
 - iOS/macOS: linked into the process
 
 See `docs/platform/ffi_build.md` for native build scripts and platform notes.
+# Organizador de Influenciadores
