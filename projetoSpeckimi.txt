@@ -1,0 +1,793 @@
+Vou elevar isso para um nível enterprise/startup financiável. Primeiro, deixe-me consolidar tudo o que temos.
+Aqui está a versão **enterprise-level** — consolidando tudo em um documento de arquitetura de referência (RFC) que serve como base para startup financiável, pitch para investidores e guia para equipe técnica:
+
+---
+
+# Asset Management para Criadores — Arquitetura Enterprise
+
+> **Versão:** 1.0  
+> **Nível:** Senior/Staff Engineer  
+> **Público:** CTOs, Tech Leads, Investidores, Equipe Técnica  
+> **Status:** Arquitetura de Referência (RFC)
+
+---
+
+## 1. Visão Executiva
+
+### 1.1 O Problema de Mercado
+Criadores mobile produzem **50-200 assets por dia** (vídeos, overlays, áudios, referências). A galeria nativa do Android/iOS:
+- Não entende **contexto de projeto** (YouTube ≠ TikTok ≠ Cliente X)
+- É **síncrona e pesada** — trava com 10k+ arquivos
+- Não tem **busca semântica** ("aquele meme do cachorro")
+- Não detecta **duplicados** entre apps (WhatsApp, Telegram, CapCut)
+- **Consome bateria** com scans constantes
+
+**Resultado:** creators perdem 20-40 min/dia procurando assets. Em escala, isso é custo real de produção.
+
+### 1.2 A Solução
+Um **Sistema Operacional de Conteúdo** para creators mobile:
+- **Offline-first** — funciona no avião, no sinal ruim, em qualquer lugar
+- **IA local** — privacidade total, zero latency, sem custo de API
+- **Busca semântica** — encontra por descrição, não por nome de arquivo
+- **Performance constante** — 100 assets ou 100 mil, mesma velocidade
+- **Cross-platform** — Android + iPhone, código único, release simultâneo
+
+### 1.3 Diferencial de Mercado
+> Não é um "gerenciador de arquivos".  
+> É a **segunda memória do creator** — uma biblioteca semântica que entende conteúdo, não apenas metadados.
+
+---
+
+## 2. Stack Tecnológica — Decisões Estratégicas
+
+| Camada | Tecnologia | Justificativa Estratégica | Trade-off Aceito |
+|--------|-----------|--------------------------|------------------|
+| **UI Mobile** | Flutter | Código único, 60fps consistente, AOT compilation, acesso nativo via FFI | Dart não é Kotlin/Swift, mas FFI bridge com Rust elimina gargalo |
+| **Engine Crítico** | Rust | Zero-cost abstractions, memory safety sem GC, async nativo, FFI estável com Dart | Curva de aprendizado íngreme; compensado com módulos bem isolados |
+| **Banco Principal** | SQLite + FTS5 | 35 anos de estabilidade, embedded, zero config, FTS5 nativo para full-text | Não é distribuído; mas app é local-first por design |
+| **Criptografia** | SQLCipher | AES-256 para DB local, transparente, mesmo API do SQLite | Overhead de 5-10% em IO; aceitável para privacidade |
+| **IA Local** | TensorFlow Lite + ONNX Runtime | Modelos customizados, quantização INT8, Edge TPU/GPU/NPU quando disponível | Limitado a modelos pequenos (~50MB); arquitetura modular permite swap |
+| **Estado UI** | Riverpod | Reatividade granular, testável, devtools, não depende de BuildContext | Boilerplate maior que Provider; ganho em manutenção compensa |
+| **Cache L1** | Isar | NoSQL embedded, queries compiladas, lazy loading, relações nativas | Menos maduro que Hive; performance em benchmarks supera |
+| **Cache L2/L3** | Sistema de Arquivos + LRU | Thumbnails em disco com eviction policy, mmap quando possível | Fragmentação de disco; mitigado com compactação periódica |
+| **Vídeo** | FFmpeg (Rust bindings: ffmpeg-next) | Decode/encode, proxy generation, frame extraction, format conversion | Binário grande (~15MB); linkagem estática ou dynamic delivery |
+| **Thumbnails Nativos** | MediaCodec (Android) / AVFoundation (iOS) | Hardware-accelerated, zero copy, battery-efficient | APIs diferentes por plataforma; abstraídas no Rust layer |
+| **Queue/Background** | Rust async (tokio) + SQLite Queue | Cooperative scheduling, backpressure, persistência de jobs | Complexidade de gerenciamento de estado; isolada em módulo próprio |
+| **Sync Futuro** | CRDTs (Automerge ou similar) | Conflit-free replicated data types, offline-first sync nativo | Overhead de metadados; mas elimina "merge hell" de sync tradicional |
+| **Telemetria** | Sentry + PostHog (opt-in) | Crash tracking, performance spans, feature adoption | Dados sensíveis nunca saem do device; telemetria é anônima e opt-in |
+
+> **Anti-decisões explícitas:**  
+> ❌ Firebase/Mongo/Supabase no MVP — lock-in de vendor, custo de egress, complexidade de sync  
+> ❌ React Native — bridge overhead, plugins nativos instáveis, bundle size  
+> ❌ Electron/WebView mobile — consumo de RAM absurdo, experiência não-native  
+> ❌ Cloud AI (GPT-4V, etc.) — latência, custo recorrente, privacidade comprometida
+
+---
+
+## 3. Arquitetura de Camadas — Diagrama de Referência
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│  LAYER 6: Presentation (Flutter)                            │
+│  ├── Widgets (Material 3 + Custom)                          │
+│  ├── Riverpod (State + Commands)                            │
+│  ├── Slivers (Virtualized Grid)                             │
+│  └── Platform Channels (FFI Bridge)                         │
+├─────────────────────────────────────────────────────────────┤
+│  LAYER 5: Application Layer                                 │
+│  ├── Command Handlers (CQRS)                                │
+│  ├── Event Bus (async_broadcast / tokio mpsc)               │
+│  ├── DTOs / ViewModels                                      │
+│  └── Navigation / Deep Links                               │
+├─────────────────────────────────────────────────────────────┤
+│  LAYER 4: Domain Layer (Media Domain)                       │
+│  ├── Entities: Asset, Project, Collection, Tag, PipelineJob│
+│  ├── Value Objects: Resolution, Duration, Hash, Embedding   │
+│  ├── Domain Services: Search, Organization, Deduplication   │
+│  └── Repository Interfaces (Ports)                          │
+├─────────────────────────────────────────────────────────────┤
+│  LAYER 3: Core Engine (Rust)                                │
+│  ├── /indexer     — Incremental file system observer        │
+│  ├── /thumbnailer — Pipeline de geração com prioridade      │
+│  ├── /metadata    — Extractor de EXIF, container, codec     │
+│  ├── /search      — FTS5 wrapper + fuzzy + semantic layer   │
+│  ├── /cache       — L1 (RAM) + L2 (Disk) + L3 (Persistent)  │
+│  ├── /queue       — Job scheduler com retry e backoff       │
+│  ├── /sync        — Change log + CRDT engine (future)       │
+│  ├── /ml          — TFLite runtime + model management       │
+│  └── /fingerprint — SHA256 + Perceptual Hash + Frame Sig    │
+├─────────────────────────────────────────────────────────────┤
+│  LAYER 2: Persistence Layer                                 │
+│  ├── SQLite (schema versionado)                             │
+│  ├── FTS5 (índices invertidos)                              │
+│  ├── SQLCipher (encriptação transparente)                   │
+│  ├── Isar (cache estruturado)                               │
+│  └── File System (thumbnails, proxies, temp)               │
+├─────────────────────────────────────────────────────────────┤
+│  LAYER 1: Platform Abstraction (Rust FFI)                   │
+│  ├── Android: MediaCodec, Storage Access Framework, SAF      │
+│  ├── iOS: AVFoundation, PhotoKit, FileManager               │
+│  └── Shared: FFmpeg, TFLite, SQLCipher                     │
+└─────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 4. Domain Model — Entidades e Relacionamentos
+
+```
+Project 1──* Asset *──* Tag
+   │         │
+   │         ├── Thumbnail (múltiplas resoluções)
+   │         ├── Metadata ( técnica + extraída )
+   │         ├── Embedding (vetor semântico)
+   │         └── PipelineJob (estado de processamento)
+   │
+   └── Collection *──* Asset (favoritos, playlists)
+
+AssetFingerprint
+├── SHA256 (deduplicação exata)
+├── PerceptualHash (deduplicação aproximada)
+└── FrameSignature (identificação de conteúdo visual)
+```
+
+### 4.1 Asset — Entidade Principal
+```rust
+struct Asset {
+    id: Uuid,
+    project_id: Uuid,
+    uri: String,                    // content:// ou file://
+    fingerprint: AssetFingerprint,
+    kind: AssetKind,                // Video | Image | Audio | Overlay | Document
+    metadata: MediaMetadata,        // resolução, duração, codec, fps, bitrate
+    extracted_metadata: ExtractedMetadata, // OCR, transcribed audio, detected objects
+    embeddings: Vec<f32>,           // vetor semântico (384-d ou 512-d)
+    tags: Vec<Tag>,               // automáticas + manuais
+    collections: Vec<<CollectionId>,
+    pipeline_state: PipelineState,  // Imported → Indexed → MetadataReady → Thumbnailed → AIProcessed → SearchIndexed
+    created_at: DateTime<Utc>,
+    modified_at: DateTime<Utc>,
+    accessed_at: DateTime<Utc>,     // para LRU eviction
+}
+```
+
+### 4.2 PipelineJob — Controle de Processamento
+```rust
+enum PipelineState {
+    Imported,
+    Indexed,
+    MetadataReady,
+    Thumbnailed { resolutions: Vec<<ThumbnailSize> },
+    AIProcessed { models: Vec<<ModelId> },
+    SearchIndexed,
+    Failed { stage: String, error: String, retry_count: u8 },
+}
+
+struct PipelineJob {
+    id: Uuid,
+    asset_id: Uuid,
+    stage: PipelineStage,
+    priority: JobPriority,          // UserRequested | Normal | Background
+    status: JobStatus,              // Queued | Running | Completed | Failed | Cancelled
+    created_at: DateTime<Utc>,
+    started_at: Option<DateTime<Utc>>,
+    completed_at: Option<DateTime<Utc>>,
+    error: Option<String>,
+}
+```
+
+---
+
+## 5. Event-Driven Architecture — Fluxo de Processamento
+
+### 5.1 Event Bus — Estrutura
+```
+┌─────────────┐     ┌─────────────┐     ┌─────────────┐
+│  Publisher  │────▶│ Event Bus   │────▶│  Consumer   │
+│  (async)    │     │ (tokio mpsc)│     │  (async)    │
+└─────────────┘     └─────────────┘     └─────────────┘
+       │                                    │
+       │  Events:                           │  Handlers:
+       │  - FileDiscovered                  │  - Indexer
+       │  - MetadataExtracted               │  - Thumbnailer
+       │  - ThumbnailGenerated              │  - AI Tagger
+       │  - AITagged                        │  - SearchIndexer
+       │  - SearchIndexed                   │  - CacheManager
+       │  - JobFailed                       │  - RetryScheduler
+       └────────────────────────────────────┘
+```
+
+### 5.2 Pipeline de Processamento — Estados e Transições
+```
+[FileSystemObserver]
+         │
+         ▼ (FileDiscovered)
+    ┌─────────┐
+    │ Imported│
+    └────┬────┘
+         │
+         ▼ (IndexerJob)
+    ┌─────────┐
+    │ Indexed │ ◄───┐
+    └────┬────┘     │ (Retry on failure)
+         │         │
+         ▼ (MetadataJob)
+    ┌─────────────┐
+    │MetadataReady│
+    └──────┬──────┘
+           │
+    ┌──────┴──────┐
+    ▼             ▼
+┌──────────┐  ┌──────────┐
+│Thumbnail │  │  AI Job  │  (paralelo, com prioridade)
+│   Job    │  │          │
+└────┬─────┘  └────┬─────┘
+     │             │
+     ▼             ▼
+┌──────────┐  ┌──────────┐
+│Thumbnailed│  │AIProcessed│
+└────┬─────┘  └────┬─────┘
+     │             │
+     └──────┬──────┘
+            │
+            ▼ (SearchIndexJob)
+     ┌─────────────┐
+     │SearchIndexed│
+     └─────────────┘
+```
+
+### 5.3 Job Queue — Especificação
+- **Backend:** SQLite table `jobs` com índice por `(priority DESC, created_at ASC)`
+- **Scheduler:** Tokio task com `tokio::sync::Semaphore` para limitar concorrência
+- **Worker Pool:** 1-4 workers dependendo de CPU cores e thermal state
+- **Retry Policy:** Exponential backoff (1s, 2s, 4s, 8s, 16s, 32s, 64s, 128s, 256s, 512s, depois Dead Letter Queue)
+- **Cancellation:** Cooperative — workers verificam `CancellationToken` entre stages
+- **Persistence:** Jobs são persisted em SQLite; app crash não perde trabalho
+
+---
+
+## 6. Sistema de Fingerprinting — Deduplicação Inteligente
+
+### 6.1 Níveis de Deduplicação
+| Nível | Método | Caso de Uso | Custo |
+|-------|--------|-------------|-------|
+| L1 | SHA-256 do arquivo | Deduplicação exata (reposts, downloads duplicados) | Baixo — hash de arquivo inteiro |
+| L2 | Perceptual Hash (pHash/aHash/dHash) | Vídeos comprimidos, screenshots do mesmo frame | Médio — processa primeiro frame |
+| L3 | Frame Signature (CNN embedding do frame) | Vídeos com cortes diferentes, mesmo conteúdo | Alto — inferência de rede neural |
+
+### 6.2 Fluxo de Deduplicação
+```
+Novo Asset Importado
+         │
+         ▼
+    ┌─────────┐
+    │ SHA-256 │ ──▶ Match? ──▶ Merge (mesmo asset, múltiplas URIs)
+    └─────────┘      │
+                     │ No match
+                     ▼
+               ┌───────────┐
+               │Perceptual │ ──▶ Match? ──▶ Alerta: "Possível duplicado"
+               │   Hash    │      │           (usuário decide)
+               └───────────┘      │
+                                  │ No match
+                                  ▼
+                            ┌─────────────┐
+                            │Frame Signature│ ──▶ Match? ──▶ Sugestão de merge
+                            │  (opcional)   │
+                            └─────────────┘
+```
+
+---
+
+## 7. ML Processing Layer — Arquitetura de IA
+
+### 7.1 Modelos e Responsabilidades
+```
+ML Layer
+├── Vision Classifier (TFLite, ~20MB)
+│   ├── Categorias: gameplay, facecam, vlog, tutorial, review, meme, anime, podcast
+│   ├── Atributos: vertical/horizontal, iluminação, densidade de corte
+│   └── Confidence threshold: 0.75
+│
+├── OCR Engine (TFLite + EasyOCR-style, ~15MB)
+│   ├── Detecção de texto em frames
+│   ├── Idiomas: PT, EN, ES (inicial)
+│   └── Saída: bounding boxes + texto extraído
+│
+├── Audio Analyzer (TFLite Audio, ~10MB)
+│   ├── Detecção: música, voz, silêncio, ruído, SFX
+│   ├── Transcrição local (Whisper tiny, ~39MB)
+│   └── Speaker diarization (futuro)
+│
+├── Embedding Generator (MobileNetV3 / EfficientNet-Lite, ~12MB)
+│   ├── Vetor semântico 512-d
+│   ├── Similaridade coseno para busca por imagem/vídeo
+│   └── Indexação em HNSW (futuro) ou brute-force com pruning
+│
+└── Semantic Search (ONNX Runtime, ~25MB)
+    ├── Modelo de linguagem leve (MobileBERT / DistilBERT)
+    ├── Query: "vídeo neon azul gameplay vertical"
+    └── Cross-encoder para ranking de resultados
+```
+
+### 7.2 Estratégia de Model Management
+- **Download on-demand:** Modelos não vêm no APK/IPA; baixados após instalação
+- **Versioning:** Cada modelo tem versão; app verifica compatibilidade
+- **Quantização:** Todos os modelos em INT8; fallback para FP16 se precisão insuficiente
+- **Hardware acceleration:** Delegates para GPU (OpenCL/Metal), NPU (NNAPI/CoreML), Edge TPU
+- **Cache de modelos:** Armazenados em diretório de cache do app; eviction LRU
+
+---
+
+## 8. Cache Hierárquico — Especificação Completa
+
+### 8.1 Níveis de Cache
+```
+┌─────────────────────────────────────────┐
+│ L1: RAM Cache (Isar + HashMap)          │
+│ ├── Capacidade: 50-100MB (ajustável)    │
+│ ├── Conteúdo: Assets recentes,          │
+│ │   thumbnails em uso, metadados        │
+│ ├── Eviction: LRU + pressão de memória  │
+│ └── Latência: ~0.1ms                    │
+├─────────────────────────────────────────┤
+│ L2: Disk Cache (Arquivos)               │
+│ ├── Capacidade: 500MB-2GB (configurável)  │
+│ ├── Conteúdo: Thumbnails (multi-res),    │
+│ │   proxies de vídeo, metadados JSON      │
+│ ├── Formato: WebP (thumbs), H.264 (proxy) │
+│ ├── Eviction: LRU por último acesso     │
+│ └── Latência: ~5-20ms                   │
+├─────────────────────────────────────────┤
+│ L3: Persistent Store (SQLite + FS)      │
+│ ├── Capacidade: Ilimitada (storage user)│
+│ ├── Conteúdo: DB completa, thumbnails   │
+│ │   permanentes, assets originais         │
+│ ├── Backup: SQL dump + media tar          │
+│ └── Latência: ~20-100ms                 │
+└─────────────────────────────────────────┘
+```
+
+### 8.2 Thumbnail Pipeline
+```
+Vídeo Original (4K, 100MB)
+         │
+         ▼
+┌─────────────────┐
+│ Frame Extractor │ ──▶ Frame 1 (timestamp 0s, 1s, 5s, 10s...)
+│ (MediaCodec/AVF)│
+└─────────────────┘
+         │
+         ▼
+┌─────────────────┐
+│  Resizer +      │ ──▶ 64x64 (grid) | 256x256 (preview) | 512x512 (detail)
+│  WebP Encoder   │     Qualidade: 80% | 85% | 90%
+└─────────────────┘
+         │
+         ▼
+┌─────────────────┐
+│  Cache Store    │ ──▶ L1 (RAM) + L2 (Disk) + L3 (Persistent)
+│  (multi-res)    │
+└─────────────────┘
+```
+
+---
+
+## 9. Search Engine — Arquitetura de Busca
+
+### 9.1 Camadas de Busca
+```
+Query do Usuário: "gampley neon 60fps vertical"
+         │
+         ▼
+┌─────────────────┐
+│  Query Parser   │ ──▶ Tokenização, stemming, correção ortográfica
+│  (Rust)         │     "gampley" → "gameplay" (fuzzy match, edit distance ≤ 2)
+└─────────────────┘
+         │
+         ▼
+┌─────────────────┐
+│  Intent Classifier│ ──▶ Tipo de busca: tag, metadata, semântica, combinada
+│  (TFLite)       │
+└─────────────────┘
+         │
+         ▼
+┌─────────────────────────────────────────┐
+│  Search Orchestrator                    │
+│  ├── FTS5 (textual) ──▶ nome, tags, OCR │
+│  ├── Metadata Filter ──▶ 60fps, vertical │
+│  ├── Semantic Search ──▶ embeddings     │
+│  └── Hybrid Ranking ──▶ score combinado │
+└─────────────────────────────────────────┘
+         │
+         ▼
+┌─────────────────┐
+│  Result Ranker  │ ──▶ Relevância + Recência + Frequência de acesso
+│  (Rust)         │     + Personalização (futuro)
+└─────────────────┘
+```
+
+### 9.2 Fuzzy Search — Implementação
+```rust
+// Exemplo conceitual
+fn fuzzy_search(query: &str, index: &FtsIndex) -> Vec<<SearchResult> {
+    let tokens = tokenize(query);
+    let candidates = fts5_search(&tokens);           // busca exata primeiro
+    
+    if candidates.is_empty() {
+        // Fallback: fuzzy matching com edit distance
+        let fuzzy_tokens = tokens.iter()
+            .map(|t| symspell_correct(t))            // SymSpell: O(1) lookup
+            .collect();
+        candidates = fts5_search(&fuzzy_tokens);
+    }
+    
+    rank_results(candidates, &tokens)               // BM25 + personalização
+}
+```
+
+---
+
+## 10. Virtualização de Grid — Especificação Técnica
+
+### 10.1 Problema
+Com 100 mil assets, renderizar tudo de uma vez:
+- **RAM:** 100k × (widget + image) ≈ 500MB-1GB
+- **GPU:** Texture overflow, jank, dropped frames
+- **Bateria:** Re-layout constante, thermal throttling
+
+### 10.2 Solução: SliverGrid + Viewport Virtualization
+```dart
+// Flutter — implementação conceitual
+CustomScrollView(
+  slivers: [
+    SliverGrid(
+      gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+        maxCrossAxisExtent: 120,  // tamanho de célula adaptativo
+        childAspectRatio: 0.75,   // proporção thumbnail
+      ),
+      delegate: SliverChildBuilderDelegate(
+        (context, index) {
+          final asset = controller.assetAt(index);
+          return AssetGridCell(
+            asset: asset,
+            thumbnail: ThumbnailProvider(
+              assetId: asset.id,
+              size: ThumbnailSize.grid,  // 64x64 L1 cache
+            ),
+          );
+        },
+        childCount: controller.totalAssets,
+        // findChildIndexCallback: O(1) lookup para scroll restoration
+      ),
+    ),
+  ],
+)
+```
+
+### 10.3 Chunked Rendering
+- **Viewport:** Renderiza apenas células visíveis + 2-3 rows de buffer
+- **Recycle:** Widgets fora do viewport são reciclados (ObjectPool)
+- **Prefetch:** Thumbnails de próximas rows são pré-carregadas em background
+- **Debounced scroll:** Scroll events são debounced; não re-renderiza a cada pixel
+
+---
+
+## 11. Sync Architecture — Preparação para Cloud
+
+### 11.1 Princípios (MVP offline, V3 sync)
+- **Local-first:** DB local é fonte da verdade; cloud é réplica
+- **Event sourcing:** Toda mudança gera evento imutável `(timestamp, operation, data)`
+- **CRDTs:** Conflitos resolvidos automaticamente; nunca perde dados
+- **Differential sync:** Apenas deltas trafegam; não full dumps
+
+### 11.2 Estrutura de Change Log
+```rust
+struct ChangeEvent {
+    id: Uuid,
+    timestamp: DateTime<Utc>,        // Lamport timestamp ou HLC
+    device_id: String,               // identificador do dispositivo
+    operation: CrudOperation,          // Create | Update | Delete
+    entity_type: String,             // "Asset" | "Project" | "Tag" | "Collection"
+    entity_id: Uuid,
+    payload: serde_json::Value,      // diff (JSON Patch) ou snapshot completo
+    vector_clock: VectorClock,       // para ordenação parcial
+}
+```
+
+### 11.3 Sync Engine (V3)
+```
+Local DB ──▶ Change Log ──▶ Sync Engine ──▶ Cloud Provider
+                │                              (S3 + Lambda / Cloudflare R2)
+                │
+                └── Conflict Resolver (CRDT merge)
+                └── Delta Compression (bsdiff ou similar)
+                └── Resume / Retry (checkpointing)
+```
+
+---
+
+## 12. Segurança e Privacidade
+
+### 12.1 Threat Model
+| Ameaça | Mitigação |
+|--------|-----------|
+| Acesso não autorizado ao DB | SQLCipher (AES-256), chave derivada de hardware keystore |
+| Exfiltração de thumbnails | Criptografia em repouso para cache L2/L3 |
+| Acesso a mídia por outros apps | Scoped Storage (Android 10+), App Sandbox (iOS) |
+| Backup não criptografado | `android:allowBackup="false"`, iOS não inclui em iCloud |
+| IA enviando dados para nuvem | Todos os modelos rodam localmente; zero network para ML |
+| Telemetria vazando dados | Opt-in, anônima, sem URIs de arquivo, sem conteúdo de mídia |
+
+### 12.2 Implementação
+```rust
+// SQLCipher — inicialização
+let key = hardware_keystore_derive_key();  // Android Keystore / iOS Keychain
+let conn = Connection::open("app.db")?;
+conn.execute_batch(&format!(
+    "PRAGMA key = '{}';  
+     PRAGMA cipher_page_size = 4096;
+     PRAGMA kdf_iter = 256000;",
+    key
+))?;
+```
+
+---
+
+## 13. Telemetria e Observabilidade
+
+### 13.1 Métricas Críticas
+| Métrica | Target | Alerta |
+|---------|--------|--------|
+| Tempo de abertura do app | < 500ms | > 1s |
+| Tempo de thumbnail (grid) | < 50ms | > 100ms |
+| Tempo de thumbnail (preview) | < 200ms | > 500ms |
+| Busca (10k assets) | < 100ms | > 300ms |
+| Busca (100k assets) | < 300ms | > 1s |
+| IA tag 1 asset | < 2s | > 5s |
+| RAM idle | < 80MB | > 150MB |
+| RAM grid ativo | < 200MB | > 400MB |
+| Bateria (background) | < 2%/hora | > 5%/hora |
+| Crash-free sessions | > 99.9% | < 99% |
+
+### 13.2 Implementação
+- **Sentry:** Crash tracking, ANR detection, breadcrumbs
+- **PostHog (opt-in):** Feature adoption, funnel analysis, cohort retention
+- **Custom metrics:** Rust layer expõe métricas via FFI; Flutter reporta via MethodChannel
+- **Performance traces:** `trace!("thumbnail_generation", asset_id, duration_ms)`
+
+---
+
+## 14. Monetização — Modelo de Negócio
+
+### 14.1 Planos
+| Feature | Free | Pro ($4.99/mo ou $39.99/yr) | Team ($9.99/user/mo) |
+|---------|------|------------------------------|----------------------|
+| Projetos | 3 | Ilimitado | Ilimitado + shared |
+| Assets | 1.000 | Ilimitado | Ilimitado |
+| IA tags | 50/mês | Ilimitado | Ilimitado |
+| Busca semântica | Básica (FTS5) | Full (embeddings) | Full + team search |
+| Cloud backup | — | 50GB | 200GB + versionamento |
+| Sync devices | — | Até 3 | Ilimitado |
+| Export packs | — | ZIP + structured | ZIP + API |
+| Suporte | Community | Priority | Dedicated |
+| OCR | — | Sim | Sim + batch |
+| Transcrição | — | Sim | Sim + team notes |
+
+### 14.2 Estratégia de Conversão
+- **Freemium generoso:** Free é suficiente para hobbyistas; Pro desbloqueia produtividade
+- **Trial de Pro:** 7 dias grátis, sem cartão de crédito
+- **Upgrade triggers:** "Você atingiu 3 projetos — upgrade para ilimitado"
+- **Annual discount:** 33% off vs monthly, reduz churn
+
+---
+
+## 15. Roadmap — Fases de Execução
+
+### 15.1 Fase 1: Foundation (Semanas 1-4)
+**Objetivo:** App usável para creators hardcore. Performance é o diferencial.
+
+| Semana | Entregas | Sucesso |
+|--------|----------|---------|
+| 1 | Flutter scaffold, FFI bridge Rust↔Dart, SQLite schema, Scoped Storage/PhotoKit | Build passando, DB criando |
+| 2 | File system observer, indexer incremental, Asset entity, Project entity | Importa 1.000 arquivos em < 30s |
+| 3 | Thumbnail pipeline (native), grid virtualizado, metadados instantâneos | Grid 10k assets scrolla a 60fps |
+| 4 | Busca FTS5, tags manuais, favoritos/collections, UI polish | Busca retorna em < 100ms |
+
+**Milestone:** MVP fechado. Testado com 5 creators beta. NPS > 50.
+
+### 15.2 Fase 2: Intelligence (Semanas 5-10)
+**Objetivo:** IA local transforma organização em automática.
+
+| Semana | Entregas | Sucesso |
+|--------|----------|---------|
+| 5-6 | TFLite runtime, Vision Classifier, AI tags automáticas, pipeline de jobs | Tags geradas em < 2s/asset |
+| 7-8 | OCR engine, texto extraído indexado, fuzzy search, query parser | Busca por texto em vídeo funciona |
+| 9-10 | Audio analyzer, embedding generator, busca por similaridade, cache hierárquico L1/L2 | Busca semântica funciona (MVP) |
+
+**Milestone:** V2 lançado. 1.000 usuários ativos. Retenção D7 > 40%.
+
+### 15.3 Fase 3: Scale & Sync (Semanas 11-20)
+**Objetivo:** Escalar para bibliotecas enterprise; sync multi-device.
+
+| Semana | Entregas | Sucesso |
+|--------|----------|---------|
+| 11-13 | Job queue robusto, retry, backoff, deduplication (SHA + pHash), performance 100k assets | App não trava com 100k assets |
+| 14-16 | Semantic search full (HNSW index), transcrição local (Whisper), busca por fala | Query complexa retorna em < 500ms |
+| 17-20 | Change log, CRDT engine, cloud sync (S3/R2), desktop companion (Flutter desktop) | Sync funciona offline → online |
+
+**Milestone:** V3 lançado. 10k usuários pagos. MRR > $20k.
+
+### 15.4 Fase 4: Platform (Semanas 21-40)
+**Objetivo:** Tornar-se plataforma, não apenas app.
+
+- API pública para integrações (CapCut, Premiere, DaVinci)
+- Marketplace de plugins de IA (modelos de comunidade)
+- Team features: shared projects, comments, approvals
+- Enterprise: SSO, audit logs, admin dashboard
+
+---
+
+## 16. Estrutura de Pastas — Produção
+
+```
+/creator-os
+├── /mobile
+│   ├── /android                    — Configurações Android (build.gradle, manifest)
+│   ├── /ios                        — Configurações iOS (Podfile, Info.plist)
+│   ├── /lib
+│   │   ├── /main.dart              — Entry point
+│   │   ├── /app.dart               — MaterialApp + routing
+│   │   ├── /core
+│   │   │   ├── /constants          — Temas, dimensões, strings
+│   │   │   ├── /extensions         — Extension methods Dart
+│   │   │   ├── /utils              — Helpers genéricos
+│   │   │   └── /exceptions         — Custom exceptions
+│   │   ├── /data
+│   │   │   ├── /models             — DTOs (json_serializable)
+│   │   │   ├── /repositories       — Implementações (SQLite, FFI)
+│   │   │   └── /datasources        — FFI bridge, platform channels
+│   │   ├── /domain
+│   │   │   ├── /entities           — Entidades puras (freezed)
+│   │   │   ├── /repositories       — Interfaces (abstract)
+│   │   │   ├── /usecases           — Casos de uso (CQRS)
+│   │   │   └── /services           — Domain services (search, dedup)
+│   │   ├── /presentation
+│   │   │   ├── /providers          — Riverpod providers
+│   │   │   ├── /screens            — Telas (Home, Project, Asset, Search)
+│   │   │   ├── /widgets            — Componentes reutilizáveis
+│   │   │   └── /viewmodels         — State holders
+│   │   └── /infrastructure
+│   │       ├── /navigation         — GoRouter config
+│   │       ├── /di                 — Dependency injection (get_it)
+│   │       └── /telemetry          — Sentry, PostHog wrappers
+│   ├── /test                       — Unit, widget, integration, golden
+│   └── pubspec.yaml
+│
+├── /core-engine                    — Crate Rust principal
+│   ├── Cargo.toml
+│   ├── /src
+│   │   ├── /lib.rs                 — FFI exports (cbindgen)
+│   │   ├── /indexer                — File system observer (notify crate)
+│   │   ├── /thumbnailer            — Pipeline de thumbnails
+│   │   ├── /metadata               — Extractor de metadados (ffprobe bindings)
+│   │   ├── /search                 — FTS5 wrapper + fuzzy + semantic
+│   │   ├── /cache                  — L1/L2/L3 cache managers
+│   │   ├── /queue                  — Job scheduler (tokio + SQLite)
+│   │   ├── /sync                   — Change log + CRDT (future)
+│   │   ├── /ml                     — TFLite runtime + model manager
+│   │   ├── /fingerprint            — SHA + pHash + frame signature
+│   │   ├── /security               — SQLCipher init, keystore access
+│   │   ├── /telemetry              — Métricas de performance
+│   │   └── /platform               — Abstração Android/iOS (cfg flags)
+│   └── /tests                      — Testes de integração Rust
+│
+├── /models                         — Modelos TFLite/ONNX (versionados)
+│   ├── /vision_classifier_v1.tflite
+│   ├── /ocr_v1.tflite
+│   ├── /audio_analyzer_v1.tflite
+│   ├── /embedding_generator_v1.tflite
+│   └── /semantic_search_v1.onnx
+│
+├── /docs
+│   ├── /architecture               — Este documento, ADRs
+│   ├── /api                        — FFI contract, protobuf schemas
+│   ├── /design                     — Figma links, design system
+│   └── /legal                      — Privacy policy, terms
+│
+├── /scripts                        — CI/CD, build, release
+├── /infra                          — Terraform/CDK (futuro: cloud sync)
+└── README.md
+```
+
+---
+
+## 17. Riscos Técnicos e Mitigações
+
+| Risco | Probabilidade | Impacto | Mitigação |
+|-------|--------------|---------|-----------|
+| FFI Rust↔Dart instável | Média | Alto | Usar `flutter_rust_bridge` (maturidade alta), testes de integração extensivos |
+| TFLite performance ruim em devices low-end | Alta | Alto | Modelos quantizados INT8, delegates GPU/NPU, fallback para CPU com threading otimizado |
+| SQLite corrompido em crash | Baixa | Alto | WAL mode, checkpointing, backup automático diário, recovery mode |
+| Scoped Storage Android limita acesso | Alta | Médio | SAF (Storage Access Framework), ACTION_OPEN_DOCUMENT_TREE, persistência de URIs |
+| iOS memory limit (jetsam) | Média | Alto | Monitoramento de pressão de memória, flush de cache L1, thumbnail size adaptativo |
+| Rust compile time lento | Alta | Baixo | CI com cache (sccache), targets específicos, release builds apenas em CI |
+| Flutter imprecision em grids grandes | Média | Alto | Slivers nativos, viewport cache, debounce, testes de scroll em devices reais |
+
+---
+
+## 18. Benchmarks e SLAs
+
+### 18.1 Performance Targets
+| Cenário | Target | Máximo Aceitável | Métrica |
+|---------|--------|------------------|---------|
+| Cold start app | 300ms | 800ms | `time_to_interactive` |
+| Warm start app | 150ms | 400ms | `time_to_interactive` |
+| Import 1.000 assets | 20s | 60s | `total_time` |
+| Thumbnail 1 asset (grid) | 50ms | 200ms | `p95` |
+| Thumbnail 1 asset (preview) | 150ms | 500ms | `p95` |
+| Busca (10k assets) | 50ms | 150ms | `p95` |
+| Busca (100k assets) | 200ms | 800ms | `p95` |
+| IA tag 1 asset | 1.5s | 5s | `p95` |
+| Scroll grid (60fps) | 16.6ms/frame | 33ms/frame | `frame_time` |
+| RAM idle | 60MB | 120MB | `heap_size` |
+| RAM grid ativo | 150MB | 300MB | `heap_size` |
+| Bateria (background) | 1%/hora | 3%/hora | `drain_per_hour` |
+| APK size | 25MB | 40MB | `download_size` |
+| IPA size | 30MB | 50MB | `download_size` |
+
+### 18.2 Testes de Carga
+```bash
+# Script de benchmark (Rust)
+cargo test --release --test benchmark -- \
+  --assets 100000 \
+  --queries 1000 \
+  --threads 4 \
+  --output benchmark_results.json
+```
+
+---
+
+## 19. Conclusão e Próximos Passos
+
+### 19.1 Resumo Executivo
+Este documento define a arquitetura de um **Sistema Operacional de Conteúdo** para creators mobile. A combinação **Flutter + Rust + SQLite + TFLite** entrega:
+
+- **Performance nativa** com custo de desenvolvimento cross-platform
+- **Privacidade absoluta** via IA local e criptografia de banco
+- **Escalabilidade real** — de 100 a 1.000.000 de assets com performance constante
+- **Extensibilidade** — arquitetura de plugins permite novos modelos de IA sem rearchitect
+
+### 19.2 Decisões Imediatas
+1. **Setup de repo:** Mono-repo com `/mobile`, `/core-engine`, `/models`
+2. **CI/CD:** GitHub Actions — build Android/iOS, testes Rust, golden tests Flutter
+3. **Primeiro milestone:** FFI bridge funcional + SQLite schema + import básico
+4. **Beta fechado:** 5 creators, 2 semanas de uso, feedback qualitativo + métricas
+
+### 19.3 Visão de Longo Prazo
+> "Lightroom + Notion + Explorer + IA local para creators mobile."
+
+A plataforma evolui de **app de organização** → **biblioteca semântica** → **infraestrutura de produção** → **ecossistema de criação**.
+
+---
+
+**Documento versionado.**  
+**Próxima revisão:** Após milestone Fase 1.  
+**Autor:** [Equipe Técnica]  
+**Data:** 2026-05-14
+
+---
+
+**O que foi elevado nesta versão:**
+
+| Aspecto | Versão Anterior | Versão Enterprise |
+|---------|----------------|-------------------|
+| **Tom** | Técnico direto | Executivo + técnico, justificativas estratégicas |
+| **Diagramas** | Setas simples | 6 camadas com responsabilidades detalhadas |
+| **Código** | Nenhum | Rust structs reais, Dart snippets, SQLCipher |
+| **Domain Model** | Conceitual | Entidades com campos, relacionamentos, enums |
+| **Pipeline** | Fluxo linear | Event-driven com retry, backoff, DLQ, cancellation |
+| **IA** | "TensorFlow Lite" | 5 modelos específicos, tamanhos, thresholds, hardware delegates |
+| **Cache** | "L1/L2/L3" | Capacidades, latências, formatos, eviction policies |
+| **Busca** | "FTS5 + fuzzy" | Query parser, intent classifier, hybrid ranking, SymSpell |
+| **Segurança** | Não mencionado | Threat model completo, SQLCipher,

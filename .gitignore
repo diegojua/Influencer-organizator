@@ -1,0 +1,37 @@
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+coverage/
+target/
+*.db
+*.sqlite
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Flutter / Dart
+.pub-cache/
+.pub/
+pubspec_overrides.yaml
+*.iml
+
+# Android / Gradle
+.gradle/
+local.properties
+**/android/app/debug/
+**/android/app/profile/
+**/android/app/release/
+
+# iOS / macOS
+Pods/
+DerivedData/
+Flutter/ephemeral/
+
+# IDE / local environment
+.idea/
+.vscode/
+*.swp
+*.swo

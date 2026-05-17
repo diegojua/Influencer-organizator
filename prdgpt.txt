@@ -1,0 +1,46 @@
+# CreatorOS
+
+CreatorOS is an offline-first semantic asset management platform for mobile creators.
+
+Built with:
+- Flutter
+- Rust
+- SQLite
+- TensorFlow Lite
+
+## Core Features
+
+- Semantic search
+- AI-powered tagging
+- Incremental indexing
+- Event-driven media pipeline
+- Cross-platform architecture
+- Privacy-first local AI
+- High-performance virtualized gallery
+
+## Philosophy
+
+Fast > Fancy  
+Local > Cloud  
+Instant > Accurate  
+Battery > Features
+
+## Architecture
+
+Flutter UI
+    ↓
+Application Layer
+    ↓
+Rust Core Engine
+    ↓
+ML Processing Layer
+    ↓
+SQLite + Cache
+    ↓
+Native Platform APIs
+
+## Vision
+
+CreatorOS is not a gallery.
+
+It is a semantic memory system for creators.
